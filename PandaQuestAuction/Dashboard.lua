@@ -101,6 +101,7 @@ local function build(panel)
     scroll:SetScript("OnSizeChanged", function(_, width) content:SetWidth(math.max(1, width)) end)
     local empty = content:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     empty:SetPoint("TOPLEFT"); empty:SetPoint("RIGHT"); empty:SetJustifyH("LEFT")
+    empty:SetTextColor(0.72, 0.70, 0.62)
     local headers = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     headers:SetPoint("TOPLEFT", 182, -100); headers:SetText(L["Item"])
     local priceHeader = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
@@ -212,7 +213,9 @@ local function build(panel)
         row:SetScript("OnEnter", function(self) self:SetBackdropColor(0.16, 0.14, 0.08, 0.96) end)
         row:SetScript("OnLeave", function(self)
             local wished = self.itemID and ns.Telemetry.IsWishlisted(self.itemID)
-            self:SetBackdropColor(wished and 0.13 or 0.07, wished and 0.12 or 0.07, 0.08, 0.8)
+            local shade = self.shade or 0.055
+            self:SetBackdropColor(wished and 0.14 or shade, wished and 0.12 or shade,
+                wished and 0.07 or shade + 0.015, 0.88)
         end)
         rows[index] = row; return row
     end
@@ -322,7 +325,10 @@ local function build(panel)
             row.price:SetText(money(entry.price.money) .. quantity)
             row.change:SetText(change); row.change:SetTextColor(cr, cg, cb)
             local wished = entry.id and ns.Telemetry.IsWishlisted(entry.id)
-            row:SetBackdropColor(wished and 0.13 or 0.07, wished and 0.12 or 0.07, 0.08, 0.8)
+            local shade = index % 2 == 0 and 0.085 or 0.055
+            row.shade = shade
+            row:SetBackdropColor(wished and 0.14 or shade, wished and 0.12 or shade,
+                wished and 0.07 or shade + 0.015, 0.88)
             if entry.id then
                 row:SetScript("OnClick", function() showDetail(entry) end); tooltip(row, entry.id)
             else
@@ -338,6 +344,11 @@ local function build(panel)
         button:SetSize(105, 24); button:SetPoint("TOPLEFT", 16 + (i - 1) * 110, -62); button:SetText(spec[2])
         button:SetScript("OnClick", function() page = spec[1]; detail:Hide(); selected = nil; refresh() end)
     end
+    local openScan = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    openScan:SetSize(146, 24)
+    openScan:SetPoint("TOPLEFT", 356, -62)
+    openScan:SetText(L["Open scan window"])
+    openScan:SetScript("OnClick", function() if ns.OpenAuctionScanner then ns.OpenAuctionScanner() end end)
     priceHeader:SetScript("OnClick", function() sortKey = "price"; refresh() end)
     changeHeader:SetScript("OnClick", function() sortKey = "change"; refresh() end)
     -- Filtering the whole market cache for every character can hitch on a

@@ -3,10 +3,11 @@ local Core = ns.Core
 if not Core then return end
 local L = ns.L
 local driver = CreateFrame("Frame")
-local tab, panel, scanButton, missingButton, status, scroll, resultContent, results
+local tab, window, panel, scanButton, missingButton, status, scroll, resultContent, results
+local progress, progressText
 local modern, page, pending, sending
 local seen, quantities = {}, {}
-local run, processed, total, progress, previousTotal
+local run, processed, total, previousTotal
 local scan
 local MISSING_BATCH_SIZE = 100
 local PRICE_RECHECK = 86400
@@ -89,11 +90,17 @@ local function missingBatch(list, current)
     return batch, positions
 end
 
+local function setProgress(value)
+    value = math.max(0, math.min(100, tonumber(value) or 0))
+    if progress then progress:SetValue(value) end
+    if progressText then progressText:SetText(math.floor(value) .. "%") end
+end
+
 local function reset()
     page, pending = 0, nil
     seen, quantities = {}, {}
     run, processed, total = nil, 0, nil
-    if progress then progress:SetValue(0) end
+    setProgress(0)
     if scanButton then
         scanButton:SetText(L["Scan and share"])
         scanButton:Enable()
@@ -145,7 +152,7 @@ local function finishTarget(price, skipped)
     run.checked = run.checked + 1
     status:SetText(string.format(L["Missing prices: %d/%d checked · %d found · %d without buyout · %d skipped"],
         run.checked, run.limit, run.found, run.checked - run.found - run.skipped, run.skipped))
-    progress:SetValue(math.floor(run.checked * 100 / run.limit))
+    setProgress(math.floor(run.checked * 100 / run.limit))
     if run.checked >= run.limit then
         run = nil
         scanButton:Enable()
@@ -222,7 +229,7 @@ local function finish(prices, last)
     displayPrices(updates, ids)
     local queued = ns.Telemetry.NativeAuctionPriceCount()
     local percent = last and 100 or total and total > 0 and math.min(99, math.floor(processed / total * 100))
-    progress:SetValue(percent or 0)
+    setProgress(percent or 0)
     if percent and modern and not last then
         status:SetText(string.format(L["About %d%% · %d prices queued for Sync"], percent, queued))
     elseif percent then
@@ -290,6 +297,12 @@ end
 
 scan = function()
     if pending or not run then return end
+    local auctionParent = _G.AuctionHouseFrame or _G.AuctionFrame
+    if not auctionParent or not auctionParent:IsShown() then
+        reset()
+        status:SetText(L["Open the auction house to start a scan."])
+        return
+    end
     if not Core.IsTelemetryWanted() then
         reset()
         status:SetText(L["Enable the Telemetry module to share prices through Sync."])
@@ -355,38 +368,104 @@ scan = function()
 end
 
 local function otherSearch()
-    if not sending and run and panel and panel:IsShown() then
+    if not sending and run and window and window:IsVisible() then
         reset()
         status:SetText(L["Another auction search started. Scan again to begin a new list."])
     end
 end
 
-local function createTab(parent)
-    -- This is an auction-house page, not a separate dialog.  Keeping it within
-    -- the native content area also makes ESC and the AH close button behave as
-    -- players expect.
-    panel = CreateFrame("Frame", nil, parent, "BackdropTemplate")
-    -- This is a self-contained page inside the auction house, not a reskinned
-    -- Browse page.  It draws above whichever native or third-party page is
-    -- active, without hiding or re-parenting that addon's frames.  Closing the
-    -- PQ tab therefore restores every other addon's UI exactly as it was.
-    panel:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8" })
-    panel:SetBackdropColor(0.07, 0.06, 0.05, 1)
-    panel:SetFrameLevel(math.min(parent:GetFrameLevel() + 200, 500))
-    panel:EnableMouse(true)
-    panel:Hide()
+local function saveWindowPosition()
+    local store = _G.PandaQuestAuctionMarket
+    if store == nil then
+        store = { version = 1, prices = {}, alerts = {}, wishlist = {} }
+        _G.PandaQuestAuctionMarket = store
+    elseif type(store) ~= "table" then return end
+    local point, _, relPoint, x, y = window:GetPoint(1)
+    store.scannerPosition = {
+        point = point or "CENTER", relPoint = relPoint or "CENTER",
+        x = tonumber(x) or 0, y = tonumber(y) or 0,
+    }
+end
 
-    local title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    title:SetPoint("TOPLEFT", 16, -16)
+local function tooltip(frame, text)
+    frame:SetScript("OnEnter", function(self)
+        if not GameTooltip then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText(text, nil, nil, nil, nil, true)
+        GameTooltip:Show()
+    end)
+    frame:SetScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+end
+
+local function ensureWindow()
+    if window then return window end
+    local store = _G.PandaQuestAuctionMarket
+    local pos = type(store) == "table" and type(store.scannerPosition) == "table" and store.scannerPosition or nil
+    local point = pos and (pos.point == "TOPLEFT" or pos.point == "CENTER") and pos.point or "CENTER"
+    local relPoint = pos and (pos.relPoint == "TOPLEFT" or pos.relPoint == "CENTER") and pos.relPoint or "CENTER"
+    local x = pos and tonumber(pos.x) or 0
+    local y = pos and tonumber(pos.y) or 0
+
+    window = CreateFrame("Frame", "PandaQuestAuctionWindow", UIParent, "BackdropTemplate")
+    window:SetSize(720, 520)
+    window:SetPoint(point, UIParent, relPoint, x, y)
+    window:SetFrameStrata("DIALOG")
+    window:SetFrameLevel(1000)
+    window:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 16,
+        insets = { left = 5, right = 5, top = 5, bottom = 5 } })
+    window:SetBackdropColor(0.045, 0.04, 0.045, 0.97)
+    window:SetBackdropBorderColor(0.36, 0.28, 0.10, 1)
+    window:SetMovable(true)
+    window:EnableMouse(true)
+    if _G.UISpecialFrames then _G.UISpecialFrames[#_G.UISpecialFrames + 1] = window:GetName() end
+
+    -- Only the title bar drags, so the controls underneath never move with it.
+    local bar = CreateFrame("Frame", nil, window, "BackdropTemplate")
+    bar:SetPoint("TOPLEFT", 6, -6)
+    bar:SetPoint("TOPRIGHT", -6, -6)
+    bar:SetHeight(36)
+    bar:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+    bar:SetBackdropColor(0.11, 0.09, 0.06, 1)
+    bar:SetBackdropBorderColor(0.32, 0.25, 0.10, 1)
+    bar:RegisterForDrag("LeftButton")
+    bar:SetScript("OnDragStart", function() window:StartMoving() end)
+    bar:SetScript("OnDragStop", function() window:StopMovingOrSizing(); saveWindowPosition() end)
+
+    local icon = bar:CreateTexture(nil, "ARTWORK")
+    icon:SetSize(24, 24)
+    icon:SetPoint("LEFT", 9, 0)
+    icon:SetTexture("Interface\\Icons\\INV_Misc_Coin_01")
+
+    local title = bar:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    title:SetPoint("LEFT", icon, "RIGHT", 8, 0)
     title:SetText(L["PandaQuest auction prices"])
+    title:SetTextColor(1, 0.84, 0.35)
+
+    local subtitle = bar:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    subtitle:SetPoint("LEFT", title, "RIGHT", 12, 0)
+    subtitle:SetText(L["Shared market observations"])
+    subtitle:SetTextColor(0.72, 0.68, 0.58)
+
+    local close = CreateFrame("Button", nil, bar, "UIPanelCloseButton")
+    close:SetPoint("RIGHT", -3, 0)
+    close:SetScript("OnClick", function() window:Hide() end)
+
+    panel = CreateFrame("Frame", nil, window, "BackdropTemplate")
+    panel:SetPoint("TOPLEFT", 10, -48)
+    panel:SetPoint("BOTTOMRIGHT", -10, 10)
+    panel:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8" })
+    panel:SetBackdropColor(0.055, 0.05, 0.055, 1)
 
     status = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    status:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -15)
-    status:SetPoint("RIGHT", -16, 0)
+    status:SetPoint("TOPLEFT", 14, -14)
+    status:SetPoint("RIGHT", -14, 0)
     status:SetJustifyH("LEFT")
+    status:SetWordWrap(true)
+    status:SetTextColor(0.95, 0.88, 0.70)
+
     scanButton = CreateFrame("Button", "PandaQuestAuctionScanButton", panel, "UIPanelButtonTemplate")
-    scanButton:SetSize(170, 26)
-    scanButton:SetPoint("TOPLEFT", status, "BOTTOMLEFT", 0, -15)
+    scanButton:SetSize(180, 28)
+    scanButton:SetPoint("TOPLEFT", 14, -52)
     scanButton:SetScript("OnClick", function()
         if run then reset(); return end
         reset()
@@ -396,9 +475,11 @@ local function createTab(parent)
         status:SetText(L["Waiting for auction results…"])
         scan()
     end)
+    tooltip(scanButton, L["Scan all visible auction pages and queue the lowest buyout prices."])
+
     missingButton = CreateFrame("Button", "PandaQuestAuctionMissingButton", panel, "UIPanelButtonTemplate")
-    missingButton:SetSize(200, 26)
-    missingButton:SetPoint("LEFT", scanButton, "RIGHT", 8, 0)
+    missingButton:SetSize(210, 28)
+    missingButton:SetPoint("LEFT", scanButton, "RIGHT", 10, 0)
     missingButton:SetText(L["Find missing prices"])
     missingButton:SetScript("OnClick", function()
         if run then reset(); return end
@@ -418,15 +499,49 @@ local function createTab(parent)
         status:SetText(L["Waiting for auction results…"])
         scan()
     end)
-    progress = CreateFrame("StatusBar", nil, panel)
-    progress:SetPoint("TOPLEFT", scanButton, "BOTTOMLEFT", 0, -8)
-    progress:SetSize(160, 12)
+    tooltip(missingButton, L["Look up items with no recent shared price observation."])
+
+    local hint = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    hint:SetPoint("TOPLEFT", scanButton, "BOTTOMLEFT", 0, -10)
+    hint:SetPoint("RIGHT", -14, 0)
+    hint:SetJustifyH("LEFT")
+    hint:SetTextColor(0.62, 0.60, 0.56)
+    hint:SetText(L["The auction house stays usable while this window is open. Prices are queued for Sync."])
+
+    local progressFrame = CreateFrame("Frame", nil, panel, "BackdropTemplate")
+    progressFrame:SetSize(230, 18)
+    progressFrame:SetPoint("TOPLEFT", hint, "BOTTOMLEFT", 0, -12)
+    progressFrame:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 8,
+        insets = { left = 2, right = 2, top = 2, bottom = 2 } })
+    progressFrame:SetBackdropColor(0.02, 0.02, 0.025, 1)
+    progressFrame:SetBackdropBorderColor(0.35, 0.28, 0.12, 1)
+
+    progress = CreateFrame("StatusBar", nil, progressFrame)
+    progress:SetPoint("TOPLEFT", 3, -3)
+    progress:SetPoint("BOTTOMRIGHT", -3, 3)
     progress:SetStatusBarTexture("Interface\\TargetingFrame\\UI-StatusBar")
     progress:SetStatusBarColor(0.86, 0.66, 0.23)
     progress:SetMinMaxValues(0, 100)
-    scroll = CreateFrame("ScrollFrame", nil, panel, "UIPanelScrollFrameTemplate")
-    scroll:SetPoint("TOPLEFT", progress, "BOTTOMLEFT", 0, -10)
-    scroll:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -38, 20)
+    progressText = progress:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    progressText:SetPoint("CENTER")
+    progressText:SetText("0%")
+
+    local resultsLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    resultsLabel:SetPoint("TOPLEFT", progressFrame, "BOTTOMLEFT", 0, -14)
+    resultsLabel:SetText(L["Latest observations"])
+    resultsLabel:SetTextColor(0.86, 0.72, 0.36)
+
+    local resultsBox = CreateFrame("Frame", nil, panel, "BackdropTemplate")
+    resultsBox:SetPoint("TOPLEFT", resultsLabel, "BOTTOMLEFT", -5, -8)
+    resultsBox:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -30, 14)
+    resultsBox:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 10,
+        insets = { left = 3, right = 3, top = 3, bottom = 3 } })
+    resultsBox:SetBackdropColor(0.025, 0.025, 0.035, 1)
+    resultsBox:SetBackdropBorderColor(0.28, 0.23, 0.11, 1)
+
+    scroll = CreateFrame("ScrollFrame", nil, resultsBox, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", 4, -4)
+    scroll:SetPoint("BOTTOMRIGHT", -4, 4)
     resultContent = CreateFrame("Frame", nil, scroll)
     resultContent:SetSize(1, 1)
     scroll:SetScrollChild(resultContent)
@@ -438,8 +553,36 @@ local function createTab(parent)
     results:SetPoint("RIGHT")
     results:SetJustifyH("LEFT")
 
-    -- AuctionHouseFrameTabTemplate is shared by current and Classic AH UIs.
-    -- Fall back to the generic tab skin for clients that do not expose it.
+    window:SetScript("OnShow", function() window:Raise() end)
+    window:SetScript("OnHide", function() reset() end)
+
+    reset()
+    return window
+end
+
+local function openWindow()
+    -- The dashboard can open this window before the auction house has ever been
+    -- shown, so detect the client's auction API here too.
+    if modern == nil then
+        local ah = _G.C_AuctionHouse
+        modern = _G.AuctionHouseFrame and ah and ah.SendBrowseQuery and ah.GetBrowseResults
+            and ah.RequestMoreBrowseResults and ah.HasFullBrowseResults or false
+    end
+    ensureWindow()
+    window:Show()
+    window:Raise()
+end
+
+local function toggleWindow()
+    if window and window:IsShown() then window:Hide() else openWindow() end
+end
+
+-- The PandaQuest dashboard's Auction tab can open the same scanner.
+ns.OpenAuctionScanner = openWindow
+
+local function createTab(parent)
+    -- The PQ tab is only an opener: its content lives in a separate, centred
+    -- window, leaving the auction house's pages, search and filters untouched.
     local template = parent == _G.AuctionHouseFrame and "AuctionHouseFrameTabTemplate" or "CharacterFrameTabButtonTemplate"
     tab = CreateFrame("Button", "PandaQuestAuctionTab", parent, template)
     local previous = parent.AuctionsTab or parent.SellTab or parent.BuyTab
@@ -448,36 +591,8 @@ local function createTab(parent)
     else
         tab:SetPoint("BOTTOMLEFT", parent, "BOTTOMLEFT", 20, -28)
     end
-    -- Keep the auction house's title and close button, but cover the complete
-    -- page area including Browse's search/filter controls.  Those controls are
-    -- from the inactive page and must never appear mixed with PQ's content.
-    -- The tab itself remains outside this rectangle alongside native/addon tabs.
-    panel:SetPoint("TOPLEFT", parent, "TOPLEFT", 12, -40)
-    panel:SetPoint("BOTTOMRIGHT", parent, "BOTTOMRIGHT", -12, 12)
     tab:SetText("PQ")
-    tab:SetScript("OnClick", function()
-        if panel:IsShown() then
-            panel:Hide()
-            return
-        end
-        panel:Raise()
-        panel:Show()
-        if _G.PanelTemplates_SelectTab then PanelTemplates_SelectTab(tab) end
-    end)
-    panel:SetScript("OnShow", function()
-        panel:Raise()
-        if _G.PanelTemplates_SelectTab then PanelTemplates_SelectTab(tab) end
-    end)
-    panel:SetScript("OnHide", function()
-        reset()
-        if _G.PanelTemplates_DeselectTab then PanelTemplates_DeselectTab(tab) end
-    end)
-    if parent.SetDisplayMode then
-        hooksecurefunc(parent, "SetDisplayMode", function()
-            if panel and panel:IsShown() then panel:Hide() end
-        end)
-    end
-    reset()
+    tab:SetScript("OnClick", toggleWindow)
 end
 
 local function setup()
@@ -504,7 +619,7 @@ driver:RegisterEvent("AUCTION_HOUSE_SHOW")
 driver:SetScript("OnEvent", function(_, event, rows)
     if event == "AUCTION_HOUSE_SHOW" then
         if not tab then C_Timer.After(0, setup) end
-    elseif pending and panel:IsVisible() then
+    elseif pending and window and window:IsVisible() then
         if event == "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED" and page == 0 then
             page = 1
             readModern(C_AuctionHouse.GetBrowseResults())
