@@ -14,7 +14,7 @@ PandaQuest Auction requires PandaQuest and is optional for questing. Auctionator
 
 ## In the game
 
-- Open the auction house and select its **PQ** tab. Run a full scan or choose **Find missing prices** to work through items lacking recent shared observations. The panel uses the auction house's own content area and tabs rather than opening a separate window.
+- Open the auction house and select its **PQ** tab. Scans run in a separate, draggable window in the middle of the screen, so the auction house's own pages, search and filters stay usable. Run a full scan or choose **Find missing prices** to work through items lacking recent shared observations. The same window can be opened from the **PandaQuest → Auction** tab; ESC or the close button dismisses it, and its position is remembered.
 - Use `/pq price <item name, ID, or link>` to see quotes from Auctionator or TradeSkillMaster, if available. Shift-click an item into the command to resolve duplicate names. Add `--share` to queue a quote when quest telemetry is enabled.
 - In **PandaQuest → Options → Sync & Privacy**, turn on **Share completed Auctionator scans** to share supported full scans. This choice is separate from quest telemetry.
 - Enable **Record my auctions privately** to keep your listings and settled sale receipts. Visit the auction house's Auctions tab and open your mailbox to collect the information available in the client.
