@@ -24,6 +24,59 @@ local function settings()
     return Core.Telemetry.GetSettings()
 end
 
+-- Early login can report no realm, and the core's identity then ends in "-Unknown". When the realm
+-- resolves later, fold those receipts into the real character instead of keeping two ledgers.
+local UNKNOWN_SUFFIX = "-Unknown"
+
+local function copyById(into, from)
+    if type(into) ~= "table" or type(from) ~= "table" then return end
+    local seen = {}
+    for i = 1, #into do
+        local row = into[i]
+        if row and row.id then seen[row.id] = true end
+    end
+    for i = 1, #from do
+        local row = from[i]
+        if row and row.id and not seen[row.id] then
+            into[#into + 1] = row
+            seen[row.id] = true
+        end
+    end
+end
+
+local function mergeCharacter(into, from)
+    into.sales = type(into.sales) == "table" and into.sales or {}
+    copyById(into.sales, from.sales)
+    table.sort(into.sales, function(a, b) return (a.observedAt or 0) < (b.observedAt or 0) end)
+    while #into.sales > MAX_SALES do table.remove(into.sales, 1) end
+    into.saleTimings = type(into.saleTimings) == "table" and into.saleTimings or {}
+    copyById(into.saleTimings, from.saleTimings)
+    into.nextSale = math.max(into.nextSale or 0, from.nextSale or 0)
+    into.nextTiming = math.max(into.nextTiming or 0, from.nextTiming or 0)
+    local postings = type(into.postings) == "table" and into.postings or {}
+    for id, at in pairs(type(from.postings) == "table" and from.postings or {}) do
+        if postings[id] == nil then postings[id] = at end
+    end
+    into.postings = postings
+    local fromSnapshot = from.snapshot
+    if type(fromSnapshot) == "table" and (type(into.snapshot) ~= "table"
+        or (fromSnapshot.observedAt or 0) > (into.snapshot.observedAt or 0)) then
+        into.snapshot = fromSnapshot
+    end
+end
+
+local function mergeUnknown(store, key, name, realm)
+    if realm == "Unknown" or type(store) ~= "table" or type(store.characters) ~= "table" then return end
+    local oldKey = name .. UNKNOWN_SUFFIX
+    if oldKey == key then return end
+    local old = store.characters[oldKey]
+    if not old then return end
+    local current = store.characters[key]
+    if current then mergeCharacter(current, old) else current = old end
+    store.characters[key] = current
+    store.characters[oldKey] = nil
+end
+
 local function forgetPostings()
     local store = _G.PandaQuestOwnAuctions
     if not store or store.game ~= game() then return end
@@ -53,6 +106,7 @@ local function record()
     end
     if type(store) ~= "table" or store.version ~= 1 or store.game ~= gameId
         or type(store.characters) ~= "table" then return end
+    mergeUnknown(store, key, name, realm)
     store.enabled = true
     local character = store.characters[key]
     if not character then
@@ -162,8 +216,11 @@ local function saveListings(modern)
     end
 end
 
+-- The invoice expiry is unique to a mail, and itemId is stable once the database is ready. Without
+-- them two genuine repeat sales of the same item for the same money collapsed into one receipt.
 local function fingerprint(row)
-    return string.format("%s|%d|%d|%d", row.itemName, row.quantity, row.gross, row.net)
+    return string.format("%s|%s|%d|%d|%d|%d", tostring(row.itemName or ""), tostring(row.itemId or ""),
+        row.quantity or 0, row.gross or 0, row.net or 0, row.invoiceExpiresAt or 0)
 end
 
 -- Mail invoices expose an item name but not its ID.  Resolve it against the
@@ -184,7 +241,8 @@ end
 
 local function readSales()
     if not mailboxOpen or not settings().recordOwnAuctions then return end
-    local count = integer(GetInboxNumItems(), 0, 500)
+    -- A busy mailbox is not a reason to skip the whole visit: only an implausible count is.
+    local count = integer(GetInboxNumItems(), 0, 1000)
     if not count then return end
     local character = record()
     if not character then return end
@@ -210,7 +268,7 @@ local function readSales()
                 local key = fingerprint(row)
                 local match
                 for _, old in ipairs(existing[key] or {}) do
-                    if not used[old] and math.abs(old.invoiceExpiresAt - row.invoiceExpiresAt) <= 3600 then
+                    if not used[old] and math.abs(old.invoiceExpiresAt - row.invoiceExpiresAt) <= 300 then
                         match = old
                         break
                     end
@@ -259,6 +317,10 @@ driver:SetScript("OnEvent", function(_, event, auctionId)
         saveListings(false)
     elseif event == "MAIL_SHOW" then
         mailboxOpen = true
+        -- The first inbox update can arrive before our flag is set; read once on open as well.
+        if settings().recordOwnAuctions then
+            C_Timer.After(0, function() if mailboxOpen then readSales() end end)
+        end
     elseif event == "MAIL_CLOSED" then
         mailboxOpen = false
     elseif event == "MAIL_INBOX_UPDATE" and mailboxOpen and settings().recordOwnAuctions and not mailboxReadPending then
