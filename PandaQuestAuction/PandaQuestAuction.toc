@@ -16,6 +16,8 @@ Locale.lua
 Bootstrap.lua
 TSM.lua
 Database\Overrides\AuctionMissing.lua
+Database\Overrides\MarketData.lua
+MarketData.lua
 Telemetry.lua
 Dashboard.lua
 AuctionScan.lua
