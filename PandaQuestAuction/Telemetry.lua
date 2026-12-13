@@ -322,6 +322,17 @@ function ns.DiscardPendingScans()
     nativeAuctionScan = nil
 end
 
+local function syncAge()
+    local store = _G.PandaQuestSync
+    local ack = store and tonumber(store.ackUploadedThrough)
+    if not ack or ack <= 0 then return L["never"] end
+    local seconds = math.max(0, unixNow() - ack)
+    if seconds < 60 then return L["just now"] end
+    if seconds < 3600 then return format(L["%d min ago"], floor(seconds / 60)) end
+    if seconds < 86400 then return format(L["%d h ago"], floor(seconds / 3600)) end
+    return format(L["%d d ago"], floor(seconds / 86400))
+end
+
 function ns.AppendSyncStatus(lines)
     if pendingAuctionScan then
         lines[#lines + 1] = format(L["Auctionator prices queued until logout or reload: %d"], #pendingAuctionScan.events)
@@ -329,6 +340,14 @@ function ns.AppendSyncStatus(lines)
 
     if nativeAuctionScan then
         lines[#lines + 1] = format(L["PQ auction prices queued until logout or reload: %d"], #nativeAuctionScan.events)
+    end
+
+    -- Display-only status: the TSM price reads never record a telemetry event.
+    local TSM = ns.TSM
+    if type(TSM) == "table" then
+        local available = type(TSM.IsAvailable) == "function" and TSM.IsAvailable() or false
+        lines[#lines + 1] = format(L["TSM prices: %s (app synced %s)"],
+            available and L["available"] or L["unavailable"], syncAge())
     end
 end
 

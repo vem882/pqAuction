@@ -64,6 +64,34 @@ local function parseMoney(value)
     return tonumber(value)
 end
 
+-- TSM is read live for display only.  Its values are never written into the
+-- local observation store, and the market signal below stays purely local.
+local TSM_SOURCES = {
+    { "Min Buyout", "DBMinBuyout" }, { "Recent Value", "DBRecent" },
+    { "Market Value", "DBMarket" }, { "Historical Price", "DBHistorical" },
+}
+local function tsmEnabled()
+    local TSM = ns.TSM
+    return type(TSM) == "table" and type(TSM.IsAvailable) == "function" and TSM.IsAvailable() or false
+end
+local function tsmBundle(id)
+    local TSM = ns.TSM
+    if not (type(TSM) == "table" and type(TSM.PriceBundle) == "function") then return nil end
+    local ok, bundle = pcall(TSM.PriceBundle, id)
+    if not ok or type(bundle) ~= "table" then return nil end
+    return bundle
+end
+local function tsmComparison(bundle)
+    if type(bundle) ~= "table" then return nil, nil end
+    for _, spec in ipairs(TSM_SOURCES) do
+        local value = bundle[spec[2]]
+        if type(value) == "number" and value > 0 and value < math.huge then
+            return math.floor(value), spec[1]
+        end
+    end
+    return nil, nil
+end
+
 local function build(panel)
     local page, query, selected, category, sortKey, rows, bars, categoryButtons = "market", "", nil, L["All items"], "price", {}, {}, {}
     local heading = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
@@ -108,6 +136,8 @@ local function build(panel)
     priceHeader:SetSize(88, 20); priceHeader:SetPoint("TOPRIGHT", -18, -98); priceHeader:SetText(L["Price"])
     local changeHeader = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
     changeHeader:SetSize(108, 20); changeHeader:SetPoint("RIGHT", priceHeader, "LEFT", -4, 0); changeHeader:SetText(L["Signal"])
+    local tsmHeader = CreateFrame("Button", nil, panel, "UIPanelButtonTemplate")
+    tsmHeader:SetSize(84, 20); tsmHeader:SetPoint("RIGHT", changeHeader, "LEFT", -4, 0); tsmHeader:SetText(L["TSM price"])
 
     local detail = CreateFrame("Frame", nil, panel, "BackdropTemplate")
     detail:SetSize(344, 300); detail:SetPoint("TOPRIGHT", -14, -52)
@@ -168,16 +198,31 @@ local function build(panel)
             detailPrice:SetText(row and string.format(L["Current price: %s · observed %s ago"], money(row.money), age(time() - row.at)) or L["No current price observation"])
         end
         local insight = ns.Telemetry.GetMarketInsight(id)
+        local insightText
         if not insight then
-            detailInsight:SetText(L["No market signal yet. Run a scan to collect a price."])
+            insightText = L["No market signal yet. Run a scan to collect a price."]
         elseif insight.freshness == "stale" then
-            detailInsight:SetText(string.format(L["Stale · last scan %s ago · run a new scan before trading"], age(insight.age)))
+            insightText = string.format(L["Stale · last scan %s ago · run a new scan before trading"], age(insight.age))
         elseif insight.samples < 3 then
-            detailInsight:SetText(string.format(L["%s · %d 24-hour samples · more scans needed"], insight.freshness == "fresh" and L["Fresh"] or L["Aging"], insight.samples))
+            insightText = string.format(L["%s · %d 24-hour samples · more scans needed"], insight.freshness == "fresh" and L["Fresh"] or L["Aging"], insight.samples)
         else
             local signal = insight.signal == "buy" and L["Buy signal"] or (insight.signal == "sell" and L["Sell signal"] or L["Fair price"])
-            detailInsight:SetText(string.format(L["%s · %d%% vs 24h median %s · %d samples"], signal, insight.change, money(insight.median), insight.samples))
+            insightText = string.format(L["%s · %d%% vs 24h median %s · %d samples"], signal, insight.change, money(insight.median), insight.samples)
         end
+        if tsmEnabled() then
+            local bundle = tsmBundle(id)
+            local parts = {}
+            for _, spec in ipairs(TSM_SOURCES) do
+                local value = bundle and bundle[spec[2]]
+                if type(value) == "number" and value > 0 and value < math.huge then
+                    parts[#parts + 1] = string.format("%s %s", spec[1], money(value))
+                end
+            end
+            if #parts > 0 then
+                insightText = (insightText or "") .. "\n" .. L["TSM"] .. ": " .. table.concat(parts, " · ")
+            end
+        end
+        detailInsight:SetText(insightText)
         alertInput:SetText(alert and money(alert.threshold) or "")
         alertStatus:SetText(alert and (alert.direction == "below" and L["Alert when price is at or below this value"] or L["Alert when price is at or above this value"]) or L["Enter a price, then choose an alert direction."])
         wish:SetText(ns.Telemetry.IsWishlisted(id) and L["Remove from wishlist"] or L["Add to wishlist"])
@@ -221,6 +266,7 @@ local function build(panel)
     end
     local function refresh()
         local now, entries, categorySet = time(), {}, {}
+        local tsmOn = tsmEnabled()
         ns.Telemetry.CaptureVisibleAuctionPrices()
         hint:SetText(page == "market" and L["Click an item for alerts, wishlist controls and a 24-hour price chart. Hover for item details."] or L["Your auction records"])
         if page == "market" then
@@ -230,12 +276,21 @@ local function build(panel)
                 categorySet[itemClass] = true
                 if (query == "" or name:lower():find(query:lower(), 1, true))
                     and (category == L["All items"] or category == itemClass or (category == L["Wishlist"] and ns.Telemetry.IsWishlisted(id))) then
-                    entries[#entries + 1] = { id = id, name = name, category = itemClass, price = price }
+                    local bundle = tsmOn and tsmBundle(id)
+                    local comparison, comparisonLabel = tsmComparison(bundle)
+                    entries[#entries + 1] = { id = id, name = name, category = itemClass, price = price,
+                        tsm = comparison, tsmLabel = comparisonLabel }
                 end
             end
             table.sort(entries, function(a, b)
                 if sortKey == "name" then return a.name < b.name end
                 if sortKey == "change" then return (a.price.previous or a.price.money) > (b.price.previous or b.price.money) end
+                if sortKey == "tsm" then
+                    if a.tsm and b.tsm then return a.tsm > b.tsm end
+                    if a.tsm then return true end
+                    if b.tsm then return false end
+                    return a.price.money > b.price.money
+                end
                 return a.price.money > b.price.money
             end)
         else
@@ -275,7 +330,7 @@ local function build(panel)
         end
         for i = #categories + 1, #categoryButtons do categoryButtons[i]:Hide() end
         categoryPanel:SetShown(page == "market")
-        headers:SetShown(page == "market"); priceHeader:SetShown(page == "market"); changeHeader:SetShown(page == "market")
+        headers:SetShown(page == "market"); priceHeader:SetShown(page == "market"); changeHeader:SetShown(page == "market"); tsmHeader:SetShown(page == "market")
         scroll:ClearAllPoints()
         if page == "market" then
             scroll:SetPoint("TOPLEFT", 178, -124)
@@ -320,9 +375,23 @@ local function build(panel)
             local r, g, b = 0.93, 0.93, 0.93
             if entry.id then r, g, b = itemRarity(entry.id) end
             row.itemID = entry.id
+            -- A TSM quote replaces the main value only once the local observation
+            -- is older than an hour; otherwise it is shown as a secondary comparison.
+            local localAge = now - entry.price.at
+            local useTsmMain = entry.tsm and localAge > 3600
+            local mainMoney = useTsmMain and entry.tsm or entry.price.money
+            local tsmNote
+            if useTsmMain then
+                tsmNote = string.format(L[" · TSM %s %s · local %s ago"], entry.tsmLabel or L["price"], money(entry.tsm), age(localAge))
+            elseif entry.tsm then
+                tsmNote = string.format(L[" · TSM %s %s"], entry.tsmLabel or L["price"], money(entry.tsm))
+            else
+                tsmNote = ""
+            end
             row.name:SetText(entry.name); row.name:SetTextColor(r, g, b)
-            row.meta:SetText(string.format("#%s · %s ago · %s%s", tostring(entry.id or "—"), age(now - entry.price.at), entry.price.source or L["scan"], suffix))
-            row.price:SetText(money(entry.price.money) .. quantity)
+            row.meta:SetText(string.format("#%s · %s ago · %s%s%s", tostring(entry.id or "—"), age(localAge), entry.price.source or L["scan"], suffix, tsmNote))
+            row.price:SetText(money(mainMoney) .. quantity)
+            if useTsmMain then row.price:SetTextColor(0.45, 0.82, 1) else row.price:SetTextColor(1, 0.82, 0) end
             row.change:SetText(change); row.change:SetTextColor(cr, cg, cb)
             local wished = entry.id and ns.Telemetry.IsWishlisted(entry.id)
             local shade = index % 2 == 0 and 0.085 or 0.055
@@ -351,6 +420,7 @@ local function build(panel)
     openScan:SetScript("OnClick", function() if ns.OpenAuctionScanner then ns.OpenAuctionScanner() end end)
     priceHeader:SetScript("OnClick", function() sortKey = "price"; refresh() end)
     changeHeader:SetScript("OnClick", function() sortKey = "change"; refresh() end)
+    tsmHeader:SetScript("OnClick", function() sortKey = "tsm"; refresh() end)
     -- Filtering the whole market cache for every character can hitch on a
     -- large scan.  Keep typing local; apply only from Search or Enter.
     local function runSearch()

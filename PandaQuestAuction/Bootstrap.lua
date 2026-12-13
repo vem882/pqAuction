@@ -11,6 +11,10 @@ function ns.AddOptions(sections, toggle)
     args.recordOwnAuctions = toggle(1.6, L["Record my auctions privately"],
         L["Share your own listings and completed sale invoices privately with your PandaBase account through Sync."],
         "global.telemetry.recordOwnAuctions")
+    args.useTsmForMissing = toggle(1.7, L["Use TSM prices for missing prices"],
+        L["Use a current TSM Min Buyout or Recent Value for a missing-price target instead of querying the auction house."]
+        .. " " .. L["On by default when TSM is installed."],
+        "global.telemetry.useTsmForMissing")
     sections.tools.args.itemPrice = {
         type = "input", order = 24, name = L["Item price lookup"],
         desc = L["Enter an item name, ID, or chat link."],

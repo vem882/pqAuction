@@ -72,6 +72,38 @@ local function marketState()
     return current
 end
 
+-- Opt-in with a TSM-aware default: on until the player turns it off, but only
+-- meaningful while TSM is installed.
+local function useTsmForMissing()
+    local settings = Core.Telemetry and Core.Telemetry.GetSettings
+    local cfg = settings and settings()
+    local value = cfg and cfg.useTsmForMissing
+    if value == nil then
+        local TSM = ns.TSM
+        return type(TSM) == "table" and type(TSM.IsAvailable) == "function" and TSM.IsAvailable() or false
+    end
+    return value == true
+end
+
+local function freshTsmPrice(id)
+    if not useTsmForMissing() then return nil end
+    local TSM = ns.TSM
+    if not (type(TSM) == "table" and type(TSM.IsAvailable) == "function" and TSM.IsAvailable()) then return nil end
+    if type(TSM.PriceBundle) ~= "function" then return nil end
+    local ok, bundle = pcall(TSM.PriceBundle, id)
+    if not ok or type(bundle) ~= "table" then return nil end
+    -- TSM only reports current values; a positive Min Buyout or Recent Value
+    -- is enough to skip the auction-house lookup for this target.
+    for _, key in ipairs({ "DBMinBuyout", "DBRecent" }) do
+        local value = bundle[key]
+        if type(value) == "number" and value > 0 and value < math.huge
+            and not (_G.issecretvalue and _G.issecretvalue(value)) then
+            return math.floor(value)
+        end
+    end
+    return nil
+end
+
 local function missingBatch(list, current)
     local batch, positions = {}, {}
     local first = 1
@@ -135,11 +167,15 @@ local function displayPrices(updates, ids)
     scroll:SetVerticalScroll(0)
 end
 
-local function finishTarget(price, skipped)
+local function finishTarget(price, skipped, fromTsm)
     local target = run.target
     pending, page, total = nil, 0, nil
     if price then
-        ns.Telemetry.QueueNativeAuctionPrices({ [target.id] = price }, nil, nil, true)
+        -- A TSM quote is display-only: mark the target handled without an AH
+        -- query and without putting a native_scan event into the share queue.
+        if not fromTsm then
+            ns.Telemetry.QueueNativeAuctionPrices({ [target.id] = price }, nil, nil, true)
+        end
         run.found = run.found + 1
         displayPrices({ [target.id] = price }, { target.id })
     elseif skipped then
@@ -297,6 +333,14 @@ end
 
 scan = function()
     if pending or not run then return end
+    -- Never drive a query while TSM owns the auction UI: its hooks own that
+    -- browse page, and a PandaQuest request would fight with TSM's.
+    local TSM = ns.TSM
+    if type(TSM) == "table" and type(TSM.IsAuctionUIVisible) == "function" and TSM.IsAuctionUIVisible() then
+        reset()
+        status:SetText(L["TSM auction UI is open — close it or use TSM prices."])
+        return
+    end
     local auctionParent = _G.AuctionHouseFrame or _G.AuctionFrame
     if not auctionParent or not auctionParent:IsShown() then
         reset()
@@ -321,6 +365,13 @@ scan = function()
     if run.ids then
         local target = run.target or { id = run.ids[run.index], started = GetTime() }
         run.target = target
+        -- Missing-price mode: a fresh TSM quote settles this target without
+        -- any AH query and without a queued native_scan event.
+        local tsmPrice = freshTsmPrice(target.id)
+        if tsmPrice then
+            finishTarget(tsmPrice, nil, true)
+            return
+        end
         if not target.name then
             target.name = (C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(target.id))
                 or (_G.GetItemInfo and _G.GetItemInfo(target.id))
